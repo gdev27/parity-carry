@@ -64,6 +64,14 @@ node scripts/probe.mjs
 
 The probe prints HTTP status and a one-line summary for Derive instruments, the nearest SOL ticker book, Hyperliquid, Velocity, and Jupiter. It calls CoinGecko derivatives only when `COINGECKO_API_KEY` is set, and it does not print the key. `npm test` runs the parity and atom unit tests. `npm run check-secrets` checks that env files stay untracked and that `.gitignore` keeps `.env.example`.
 
+## Screenshots
+
+Add 2–4 captures under `docs/` before submission:
+
+- `docs/01-parity-desk.png`
+- `docs/02-funding-board.png`
+- `docs/03-jupiter-hedge.png`
+
 ## Footer
 
 The desk footer reads: Data provided by CoinGecko.
