@@ -1,8 +1,23 @@
 # Parity Carry
 
-A dark trading desk for SOL, ETH, and BTC. It reads live Derive option books, builds the put-call parity forward, and sets that carry next to Hyperliquid and Velocity perpetual funding. CoinGecko perpetual funding is shown raw. A connected Solana wallet can hedge spot through Jupiter.
+A desk for SOL, ETH, and BTC that says what the option market locks until expiry, and what perp funding only might pay over those same days. It reads the live Derive option book, marks the put-call parity forward, and sets that cash gap next to Hyperliquid and Velocity funding. CoinGecko perpetual funding is shown on its own, as reported. A connected Solana wallet can do the spot leg through Jupiter.
+
+The page leads with a sentence: how far the forward is from spot, what remains after the bid-ask, how many coins the book can take, and whether that lock beats the 24-hour funding average. Yearly rates are secondary. A short expiry makes them look large.
 
 Nothing on this page is a cached or invented quote. If a venue is down or a key is missing, that panel says so. `next build` does not call these APIs. The browser asks the route handlers after the desk loads.
+
+## Host
+
+`npm run dev` is the local desk. `npx vercel` publishes it. Live send stays off until someone arms it on the page and confirms SEND. Set `COINGECKO_API_KEY` on the host. `JUPITER_API_KEY` is optional.
+
+## How to read it
+
+1. Pick SOL, ETH, or BTC. The size field, default $10,000, drives every dollar figure.
+2. Read the sentence at the top. It separates the option gap, which is locked to expiry, from funding, which is a guess.
+3. "If funding stays" shows the same lock against the latest hour, the 24-hour average, and zero funding. The average is the comparison in the sentence.
+4. "What you could trade" names the listed strike and the coin size the quote can take. It is a recipe. The app does not send a Derive order.
+5. Nearby expiries are badged by the largest locked dollar gap on your size. The desk opens on the nearest expiry that still has a lock after the spread. The nearer dates stay on the rail.
+6. Quote the spot leg. The fill is compared with the Derive index. If that difference is larger than the option lock, the page says the swap uses it up. ETH is Wormhole ETH and BTC is Portal WBTC, so those swaps are not a closed hedge. SOL is native SOL.
 
 ## Run
 
@@ -21,7 +36,7 @@ npm run dev
 
 | Venue | Call | What the desk uses |
 | --- | --- | --- |
-| Derive | `POST https://api.derive.xyz/v3/public/get_all_instruments` | Live option names. The nearest expiry with at least one hour left is selected. |
+| Derive | `POST https://api.derive.xyz/v3/public/get_all_instruments` | Live option names. The desk opens on the nearest expiry that still locks after the spread. A requested date is honored. |
 | Derive | `POST https://api.derive.xyz/v3/public/get_tickers` | `a` ask, `b` bid, `I` index, `M` mark, `option_pricing` as reported. A bid or ask counts only when price and size are both positive. |
 | Hyperliquid | `POST https://api.hyperliquid.xyz/info` `{"type":"fundingHistory","coin":"SOL","startTime":ms}` | `fundingRate` is an hourly fraction. Annualized = that fraction × 24 × 365. |
 | Velocity | `GET https://data.velocity.exchange/market/SOL-PERP/fundingRates` | Also `BTC-PERP` and `ETH-PERP`. `hourly fraction = fundingRate / oraclePriceTwap`, then × 24 × 365. `data.api.drift.trade` is not used. |
@@ -37,7 +52,7 @@ For each strike, the long synthetic is call ask minus put bid, the short synthet
 
 Time is year fraction `T` on an ACT/365.25 basis. The continuous carry is `ln(F / S) / T` and the simple carry is `(F − S) / (S · T)`. `S` is the Derive index. Expiries inside one hour, or already past, do not get a rate.
 
-The spread panel is the continuous parity rate minus a venue's annualized funding. Parity uses 365.25. Funding uses × 24 × 365. CoinGecko is not part of that subtraction.
+The spread the desk uses is the executable simple gap after the bid-ask, minus a venue's funding over the same days. The yearly comparison uses the simple carry `(F − S) / (S · T)` against funding annualized by × 24 × 365. Parity's year fraction uses 365.25. CoinGecko is not part of that subtraction. The 24-hour average is the mean of the yearly rates already returned in the funding window. A bid or ask counts only when price and size are both positive, and the ticket is capped at that size.
 
 ## Solana hedge
 
@@ -50,9 +65,9 @@ Phantom and Solflare connect through the wallet adapter on mainnet. The hedge is
 | BTC | Portal WBTC `3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh` | 8 |
 | USDC | `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v` | 6 |
 
-Buy spends USDC for the asset. Sell does the reverse. Quote fetches an order without `taker`. Sign and send fetches a fresh order for the wallet, signs the versioned transaction, and posts it to Jupiter execute. That is a live mainnet swap.
+Buy spends USDC for the asset. Sell does the reverse. Quote fetches an order without `taker`. Sign and send fetches a fresh order for the wallet, signs the versioned transaction, and posts it to Jupiter execute. That is a live mainnet swap, and it is only the spot leg.
 
-When the mid forward is above the index, the desk suggests buying spot. When it is below, it suggests selling spot. The toggle stays under your control.
+The desk suggests buying spot when the short forward still clears funding, and selling spot when the long forward is still cheaper than funding. Otherwise it does not suggest a side. After a quote, the implied coin price is compared with the Derive index. The dollars given up on that fill are set next to the option lock.
 
 RPC defaults to `https://api.mainnet-beta.solana.com`. Override it with `NEXT_PUBLIC_SOLANA_RPC`.
 
@@ -60,9 +75,16 @@ RPC defaults to `https://api.mainnet-beta.solana.com`. Override it with `NEXT_PU
 
 ```bash
 node scripts/probe.mjs
+npm run dev
 ```
 
-The probe prints HTTP status and a one-line summary for Derive instruments, the nearest SOL ticker book, Hyperliquid, Velocity, and Jupiter. It calls CoinGecko derivatives only when `COINGECKO_API_KEY` is set, and it does not print the key. `npm test` runs the parity and atom unit tests. `npm run check-secrets` checks that env files stay untracked and that `.gitignore` keeps `.env.example`.
+1. Open the desk and read the sentence for SOL, including the CoinGecko open-interest line. Change the size and watch the locked dollars move. A size of 0 keeps the last figures and says the size is unused.
+2. Open another expiry. The badge marks the date with the largest lock on that size.
+3. Paper-quote the spot leg. Arm live send only if you mean to trade. The second button sends the swap.
+4. Switch to ETH and read the wrapper line. The swap is Wormhole ETH, not the Derive index.
+5. Record this read if you want the sentence stored as a Solana memo. It does not trade.
+
+The probe prints HTTP status and a one-line summary for Derive instruments, the nearest SOL ticker book, Hyperliquid, Velocity, and Jupiter. It calls CoinGecko derivatives only when `COINGECKO_API_KEY` is set, and it does not print the key. `npm test` runs the parity and read unit tests. `npm run check-secrets` checks that env files stay untracked and that `.gitignore` keeps `.env.example`.
 
 ## Screenshots
 

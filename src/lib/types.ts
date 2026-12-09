@@ -11,8 +11,12 @@ export interface ChainRow {
   strike: number;
   callBid: number | null;
   callAsk: number | null;
+  callBidSize: number | null;
+  callAskSize: number | null;
   putBid: number | null;
   putAsk: number | null;
+  putBidSize: number | null;
+  putAskSize: number | null;
   longSynthetic: number | null;
   shortSynthetic: number | null;
   midSynthetic: number | null;
@@ -20,6 +24,18 @@ export interface ChainRow {
   putMark: number | null;
   callIv: number | null;
   venueForward: number | null;
+}
+
+export interface TermPoint {
+  date: string;
+  expiryMs: number;
+  days: number | null;
+  index: number | null;
+  side: "rich" | "cheap" | null;
+  strike: number | null;
+  executablePercent: number | null;
+  quotedCoins: number | null;
+  error?: string;
 }
 
 export interface ParityPayload {
@@ -37,6 +53,7 @@ export interface ParityPayload {
   yearFractionReason: string | null;
   expiries: ExpiryChoice[];
   chain: ChainRow[];
+  term: TermPoint[];
   sides: {
     long: ForwardSide;
     short: ForwardSide;
@@ -48,6 +65,11 @@ export interface ParityPayload {
   };
 }
 
+export interface FundingPrint {
+  timeMs: number;
+  annualized: number;
+}
+
 export interface HyperliquidView {
   ok: boolean;
   error?: string;
@@ -55,6 +77,9 @@ export interface HyperliquidView {
   timeMs: number | null;
   fundingRateHourly: number | null;
   annualized: number | null;
+  averageAnnualized: number | null;
+  latestPercentile: number | null;
+  series: FundingPrint[];
   premiumAsReported: string | null;
   samples: number;
   windowStartMs: number;
@@ -71,6 +96,9 @@ export interface VelocityView {
   oraclePriceTwap: string | null;
   hourlyFraction: number | null;
   annualized: number | null;
+  averageAnnualized: number | null;
+  latestPercentile: number | null;
+  series: FundingPrint[];
   formula: string;
 }
 
@@ -95,6 +123,13 @@ export interface CoingeckoView {
   formula: string;
 }
 
+export interface SpotView {
+  ok: boolean;
+  usd: number | null;
+  error?: string;
+  source: string;
+}
+
 export interface FundingPayload {
   ok: boolean;
   error?: string;
@@ -103,6 +138,7 @@ export interface FundingPayload {
   hyperliquid: HyperliquidView;
   velocity: VelocityView;
   coingecko: CoingeckoView;
+  spot: SpotView;
 }
 
 export interface JupiterRouteHop {

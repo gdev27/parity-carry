@@ -13,7 +13,8 @@ import {
   selectExpiry,
   suggestSpotHedge,
   synthetic,
-  usableQuote,
+    usableQuote,
+    usableSize,
   velocityHourlyFraction,
   yearFractionAct36525,
   zeroCrossings,
@@ -35,6 +36,8 @@ describe("usable quotes", () => {
     expect(usableQuote("0", "10")).toBeNull();
     expect(usableQuote("0.3", "0")).toBeNull();
     expect(usableQuote("0.3", "76.8")).toBe(0.3);
+    expect(usableSize("76.8")).toBe(76.8);
+    expect(usableSize("0")).toBeNull();
   });
 });
 

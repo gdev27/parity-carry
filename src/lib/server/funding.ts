@@ -1,16 +1,31 @@
-import { COINGECKO_INDEX_IDS, type Asset } from "../assets";
+import { COINGECKO_COIN_IDS, COINGECKO_INDEX_IDS, type Asset } from "../assets";
+import { blankHyperliquid, blankVelocity } from "../blanks";
 import { asNumber, rawText } from "../parse";
 import { annualizeHourlyFraction, reportedFunding, velocityHourlyFraction } from "../parity";
-import type { CoingeckoRow, CoingeckoView, FundingPayload, HyperliquidView, VelocityView } from "../types";
+import { summarizeRates, type RateSample } from "../read";
+import type { CoingeckoRow, CoingeckoView, FundingPayload, HyperliquidView, SpotView, VelocityView } from "../types";
 
 const HL_URL = "https://api.hyperliquid.xyz/info";
 const VELOCITY_URL = "https://data.velocity.exchange/market";
-const CG_URL = "https://pro-api.coingecko.com/api/v3/derivatives";
 
 const HL_FORMULA = "Hyperliquid fundingRate is an hourly fraction. Annualized = fundingRate × 24 × 365.";
 const VELOCITY_FORMULA =
   "hourly fraction = Number(fundingRate) / Number(oraclePriceTwap). Annualized = hourly fraction × 24 × 365. fundingRate is the exchange record, not a fraction.";
 const CG_FORMULA = "CoinGecko funding_rate as reported. Not annualized.";
+
+function coinGeckoConfig() {
+  const plan = (process.env.COINGECKO_API_PLAN || "demo").toLowerCase();
+  if (plan === "pro") {
+    return {
+      base: "https://pro-api.coingecko.com/api/v3",
+      header: "x-cg-pro-api-key",
+    };
+  }
+  return {
+    base: "https://api.coingecko.com/api/v3",
+    header: "x-cg-demo-api-key",
+  };
+}
 
 async function readJson(response: Response, label: string): Promise<unknown> {
   if (!response.ok) throw new Error(`${label} HTTP ${response.status}`);
@@ -40,44 +55,29 @@ async function loadHyperliquid(asset: Asset, now: number): Promise<HyperliquidVi
     });
     prints.sort((a, b) => a.timeMs - b.timeMs);
     const latest = prints.at(-1);
-    if (!latest) {
-      return {
-        ok: false,
-        error: "Hyperliquid returned no funding prints in the last 24 hours",
-        source,
-        timeMs: null,
-        fundingRateHourly: null,
-        annualized: null,
-        premiumAsReported: null,
-        samples: 0,
-        windowStartMs,
-        formula: HL_FORMULA,
-      };
-    }
+    if (!latest) return blankHyperliquid("Hyperliquid returned no funding prints in the last 24 hours", source, windowStartMs);
+    const rates: RateSample[] = prints.flatMap((print) => {
+      const annualized = annualizeHourlyFraction(print.hourly);
+      if (annualized == null) return [];
+      return [{ timeMs: print.timeMs, annualized }];
+    });
+    const summary = summarizeRates(rates, now);
     return {
       ok: true,
       source,
       timeMs: latest.timeMs,
       fundingRateHourly: latest.hourly,
       annualized: annualizeHourlyFraction(latest.hourly),
+      averageAnnualized: summary.averageAnnualized,
+      latestPercentile: summary.latestPercentile,
+      series: summary.series,
       premiumAsReported: latest.premium,
       samples: prints.length,
       windowStartMs,
       formula: HL_FORMULA,
     };
   } catch (error) {
-    return {
-      ok: false,
-      error: error instanceof Error ? error.message : "Hyperliquid request failed",
-      source,
-      timeMs: null,
-      fundingRateHourly: null,
-      annualized: null,
-      premiumAsReported: null,
-      samples: 0,
-      windowStartMs,
-      formula: HL_FORMULA,
-    };
+    return blankHyperliquid(error instanceof Error ? error.message : "Hyperliquid request failed", source, windowStartMs);
   }
 }
 
@@ -95,7 +95,13 @@ async function loadVelocity(asset: Asset): Promise<VelocityView> {
         ? payload.records
         : null;
     if (!records) throw new Error("Velocity payload missing records");
-    let latest: { timeMs: number; fundingRate: string; oraclePriceTwap: string; symbol: string | null } | null = null;
+    const parsed: Array<{
+      timeMs: number;
+      fundingRate: string;
+      oraclePriceTwap: string;
+      symbol: string | null;
+      annualized: number | null;
+    }> = [];
     for (const record of records) {
       if (!record || typeof record !== "object") continue;
       const timeSec = asNumber("ts" in record ? record.ts : null);
@@ -104,25 +110,27 @@ async function loadVelocity(asset: Asset): Promise<VelocityView> {
       if (timeSec == null || fundingRate == null || oraclePriceTwap == null) continue;
       const timeMs = timeSec > 1e12 ? timeSec : timeSec * 1000;
       const symbol = "symbol" in record && typeof record.symbol === "string" ? record.symbol : null;
-      if (!latest || timeMs > latest.timeMs) latest = { timeMs, fundingRate, oraclePriceTwap, symbol };
+      const funding = asNumber(fundingRate);
+      const oracle = asNumber(oraclePriceTwap);
+      const hourly = funding == null || oracle == null ? null : velocityHourlyFraction(funding, oracle);
+      parsed.push({
+        timeMs,
+        fundingRate,
+        oraclePriceTwap,
+        symbol,
+        annualized: hourly == null ? null : annualizeHourlyFraction(hourly),
+      });
     }
-    if (!latest) {
-      return {
-        ok: false,
-        error: "Velocity returned no funding records",
-        source,
-        timeMs: null,
-        symbol: null,
-        fundingRate: null,
-        oraclePriceTwap: null,
-        hourlyFraction: null,
-        annualized: null,
-        formula: VELOCITY_FORMULA,
-      };
-    }
-    const funding = asNumber(latest.fundingRate);
-    const oracle = asNumber(latest.oraclePriceTwap);
-    const hourly = funding == null || oracle == null ? null : velocityHourlyFraction(funding, oracle);
+    const latest = parsed.reduce<(typeof parsed)[number] | null>((best, item) => {
+      if (!best || item.timeMs > best.timeMs) return item;
+      return best;
+    }, null);
+    if (!latest) return blankVelocity("Velocity returned no funding records", source);
+    const summary = summarizeRates(
+      parsed.flatMap((item) => (item.annualized == null ? [] : [{ timeMs: item.timeMs, annualized: item.annualized }])),
+      Date.now(),
+    );
+    const inWindow = summary.latest != null && summary.latest.timeMs === latest.timeMs;
     return {
       ok: true,
       source,
@@ -130,23 +138,19 @@ async function loadVelocity(asset: Asset): Promise<VelocityView> {
       symbol: latest.symbol,
       fundingRate: latest.fundingRate,
       oraclePriceTwap: latest.oraclePriceTwap,
-      hourlyFraction: hourly,
-      annualized: hourly == null ? null : annualizeHourlyFraction(hourly),
+      hourlyFraction: (() => {
+        const funding = asNumber(latest.fundingRate);
+        const oracle = asNumber(latest.oraclePriceTwap);
+        return funding == null || oracle == null ? null : velocityHourlyFraction(funding, oracle);
+      })(),
+      annualized: latest.annualized,
+      averageAnnualized: summary.averageAnnualized,
+      latestPercentile: inWindow ? summary.latestPercentile : null,
+      series: summary.series,
       formula: VELOCITY_FORMULA,
     };
   } catch (error) {
-    return {
-      ok: false,
-      error: error instanceof Error ? error.message : "Velocity request failed",
-      source,
-      timeMs: null,
-      symbol: null,
-      fundingRate: null,
-      oraclePriceTwap: null,
-      hourlyFraction: null,
-      annualized: null,
-      formula: VELOCITY_FORMULA,
-    };
+    return blankVelocity(error instanceof Error ? error.message : "Velocity request failed", source);
   }
 }
 
@@ -198,7 +202,9 @@ function coingeckoRows(payload: unknown, asset: Asset): CoingeckoRow[] {
 }
 
 async function loadCoingecko(asset: Asset): Promise<CoingeckoView> {
-  const source = `GET ${CG_URL}`;
+  const { base, header } = coinGeckoConfig();
+  const url = `${base}/derivatives`;
+  const source = `GET ${url}`;
   const key = process.env.COINGECKO_API_KEY;
   if (!key) {
     return {
@@ -210,8 +216,8 @@ async function loadCoingecko(asset: Asset): Promise<CoingeckoView> {
     };
   }
   try {
-    const response = await fetch(CG_URL, {
-      headers: { accept: "application/json", "x-cg-pro-api-key": key },
+    const response = await fetch(url, {
+      headers: { accept: "application/json", [header]: key },
       cache: "no-store",
       signal: AbortSignal.timeout(20_000),
     });
@@ -231,12 +237,43 @@ async function loadCoingecko(asset: Asset): Promise<CoingeckoView> {
   }
 }
 
+async function loadSpot(asset: Asset): Promise<SpotView> {
+  const id = COINGECKO_COIN_IDS[asset];
+  const { base, header } = coinGeckoConfig();
+  const source = `GET ${base}/simple/price?ids=${id}&vs_currencies=usd`;
+  const key = process.env.COINGECKO_API_KEY;
+  if (!key) return { ok: false, usd: null, error: "COINGECKO_API_KEY is not set on the server", source };
+  try {
+    const response = await fetch(`${base}/simple/price?ids=${id}&vs_currencies=usd`, {
+      headers: { accept: "application/json", [header]: key },
+      cache: "no-store",
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (response.status === 401 || response.status === 403) {
+      return { ok: false, usd: null, error: "CoinGecko rejected the API key", source };
+    }
+    const payload = await readJson(response, "CoinGecko spot");
+    const coin = payload && typeof payload === "object" ? (payload as Record<string, unknown>)[id] : null;
+    const usd = coin && typeof coin === "object" && "usd" in coin && typeof coin.usd === "number" ? coin.usd : null;
+    if (usd == null || !(usd > 0)) return { ok: false, usd: null, error: "CoinGecko spot was missing", source };
+    return { ok: true, usd, source };
+  } catch (error) {
+    return {
+      ok: false,
+      usd: null,
+      error: error instanceof Error ? error.message : "CoinGecko spot request failed",
+      source,
+    };
+  }
+}
+
 export async function loadFunding(asset: Asset): Promise<FundingPayload> {
   const now = Date.now();
-  const [hyperliquid, velocity, coingecko] = await Promise.all([
+  const [hyperliquid, velocity, coingecko, spot] = await Promise.all([
     loadHyperliquid(asset, now),
     loadVelocity(asset),
     loadCoingecko(asset),
+    loadSpot(asset),
   ]);
   return {
     ok: true,
@@ -245,5 +282,6 @@ export async function loadFunding(asset: Asset): Promise<FundingPayload> {
     hyperliquid,
     velocity,
     coingecko,
+    spot,
   };
 }

@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Parity Carry",
-  description: "Put-call parity carry against Hyperliquid, Velocity, and CoinGecko funding, with a Jupiter spot hedge.",
+  description: "What the option market locks until expiry, set next to funding, with CoinGecko open interest in the same sentence.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

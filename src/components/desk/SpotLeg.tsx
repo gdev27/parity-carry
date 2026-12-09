@@ -2,11 +2,11 @@
 
 import { useState } from "react";
 import { useWallet } from "@solana/wallet-adapter-react";
-import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import { VersionedTransaction } from "@solana/web3.js";
-import { SOLANA_ASSETS, USDC_DECIMALS, type Asset } from "@/lib/assets";
-import { suggestSpotHedge } from "@/lib/parity";
+import { SOLANA_ASSETS, type Asset } from "@/lib/assets";
+import { jupiterImpactFraction, spotFillVersusIndex, type ReadResult } from "@/lib/read";
 import type { JupiterExecutePayload, JupiterOrderPayload, ParityPayload } from "@/lib/types";
+import { coins, money, parseAmount, pct, plainAmount } from "./format";
 
 function bytesFromBase64(value: string): Uint8Array {
   const binary = atob(value);
@@ -21,23 +21,41 @@ function base64FromBytes(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-export default function HedgePanel({ asset, parity }: { asset: Asset; parity: ParityPayload | null }) {
+export default function SpotLeg({
+  asset,
+  parity,
+  read,
+}: {
+  asset: Asset;
+  parity: ParityPayload | null;
+  read: ReadResult | null;
+}) {
   const { publicKey, signTransaction, connected } = useWallet();
   const spot = SOLANA_ASSETS[asset];
-  const forward = parity?.ok ? (parity.sides.mid.crossForward ?? parity.sides.mid.formulaForward) : null;
-  const suggestion = parity?.ok ? suggestSpotHedge(forward, parity.index) : null;
-  const [side, setSide] = useState<"buy" | "sell">(suggestion ?? "buy");
+  const [side, setSide] = useState<"buy" | "sell">(read?.recommendSpot ?? "buy");
   const [touched, setTouched] = useState(false);
-  const [seenSuggestion, setSeenSuggestion] = useState(suggestion);
   const [amount, setAmount] = useState("25");
   const [quote, setQuote] = useState<JupiterOrderPayload | null>(null);
   const [execution, setExecution] = useState<JupiterExecutePayload | null>(null);
   const [busy, setBusy] = useState<"quote" | "sign" | null>(null);
   const [note, setNote] = useState<string | null>(null);
-
-  if (!touched && suggestion && suggestion !== seenSuggestion) {
-    setSeenSuggestion(suggestion);
-    setSide(suggestion);
+  const [armed, setArmed] = useState(false);
+  const suggestionKey = !read?.recommendSpot
+    ? null
+    : `${read.recommendSpot}:${read.recommendSpot === "buy" ? read.tradableNotional : read.coinsTradable}`;
+  const [seenSuggestion, setSeenSuggestion] = useState<string | null>(null);
+  if (!touched && suggestionKey !== seenSuggestion) {
+    setSeenSuggestion(suggestionKey);
+    setQuote(null);
+    if (read?.recommendSpot === "buy" && read.tradableNotional != null) {
+      setSide("buy");
+      setAmount(plainAmount(read.tradableNotional, 2));
+    } else if (read?.recommendSpot === "sell" && read.coinsTradable != null) {
+      setSide("sell");
+      setAmount(plainAmount(read.coinsTradable, 4));
+    } else {
+      setAmount("25");
+    }
   }
 
   async function quoteOrder(taker: string | null) {
@@ -83,6 +101,8 @@ export default function HedgePanel({ asset, parity }: { asset: Asset; parity: Pa
         body: JSON.stringify({
           signedTransaction: base64FromBytes(signed.serialize()),
           requestId: order.requestId,
+          live: true,
+          confirm: "SEND",
         }),
       });
       setExecution((await response.json()) as JupiterExecutePayload);
@@ -94,29 +114,36 @@ export default function HedgePanel({ asset, parity }: { asset: Asset; parity: Pa
   }
 
   const unit = side === "buy" ? "USDC" : asset;
-  const suggestionText =
-    suggestion === "buy"
-      ? "Mid forward is above the index. Cash-and-carry against a short synthetic buys spot."
-      : suggestion === "sell"
-        ? "Mid forward is below the index. The matching spot hedge sells the asset for USDC."
-        : "No mid forward to compare with the index.";
+  const index = parity?.ok ? parity.index : null;
+  const fill =
+    quote?.ok
+      ? spotFillVersusIndex({
+          side,
+          inAmount: parseAmount(quote.inDisplay),
+          outAmount: parseAmount(quote.outDisplay),
+          index,
+          lockedDollars: read?.lockedDollars ?? null,
+        })
+      : null;
+  const impact = quote?.ok ? jupiterImpactFraction(quote.priceImpactPct) : null;
+  const wrapper =
+    asset === "SOL"
+      ? "This swap uses native SOL, the closest cash leg to the Derive index."
+      : `This swap uses ${spot.label}. That token can trade away from the Derive index, so the fill is not a closed hedge.`;
 
   return (
-    <section className="panel hedge">
-      <div className="panel-head">
-        <div>
-          <h2>Jupiter hedge</h2>
-          <p className="source">GET https://api.jup.ag/swap/v2/order · POST /swap/v2/execute</p>
-        </div>
-        <WalletMultiButton />
+    <section className="block">
+      <div className="section-label">
+        <h2>Spot</h2>
       </div>
-      <p className="fine">
-        Solana mainnet swap into {spot.label}. This is not a Derive fill. Signing sends a live transaction.
-        {connected && publicKey ? ` Wallet ${publicKey.toBase58()}` : ""}
+      <p className="note">
+        {wrapper}{" "}
+        {read?.recommendSpot
+          ? `The book says ${read.recommendSpot}. The amount is the size it can take.`
+          : "No spot side is suggested. A swap here is only a coin trade."}
       </p>
-      <p className="suggestion">{suggestionText}</p>
       <div className="hedge-controls">
-        <div className="segment">
+        <div className="side" role="group" aria-label="Spot side">
           <button
             type="button"
             className={side === "buy" ? "on" : ""}
@@ -126,7 +153,7 @@ export default function HedgePanel({ asset, parity }: { asset: Asset; parity: Pa
               setQuote(null);
             }}
           >
-            Buy spot
+            Buy
           </button>
           <button
             type="button"
@@ -137,7 +164,7 @@ export default function HedgePanel({ asset, parity }: { asset: Asset; parity: Pa
               setQuote(null);
             }}
           >
-            Sell spot
+            Sell
           </button>
         </div>
         <label>
@@ -146,21 +173,36 @@ export default function HedgePanel({ asset, parity }: { asset: Asset; parity: Pa
             inputMode="decimal"
             value={amount}
             onChange={(event) => {
+              setTouched(true);
               setAmount(event.target.value);
               setQuote(null);
             }}
           />
         </label>
-        <button type="button" className="solid" onClick={onQuote} disabled={busy !== null}>
-          {busy === "quote" ? "Quoting…" : "Quote"}
+        <button type="button" className="text-btn" onClick={onQuote} disabled={busy !== null}>
+          {busy === "quote" ? "Quoting" : "Paper quote"}
         </button>
-        <button type="button" className="solid accent" onClick={onSign} disabled={busy !== null || !connected}>
-          {busy === "sign" ? "Signing…" : "Sign and send"}
+        <button
+          type="button"
+          className="text-btn"
+          onClick={() => {
+            setArmed((current) => !current);
+            setExecution(null);
+          }}
+        >
+          {armed ? "Disarm live send" : "Arm live send"}
         </button>
+        {armed && (
+          <button type="button" className="solid accent" onClick={onSign} disabled={busy !== null || !connected || !quote?.ok}>
+            {busy === "sign" ? "Sending" : "Send this swap"}
+          </button>
+        )}
       </div>
-      <p className="fine">
-        Buy spends USDC ({USDC_DECIMALS} decimals) for {spot.label} ({spot.decimals} decimals). Sell does the reverse.
-        The quote omits the taker, so it has no transaction. Sign requests a fresh order for the connected wallet.
+      <p className="note">
+        A paper quote does not sign. Live send is a Solana mainnet swap through Jupiter, and it does not trade the Derive option.
+        {armed && quote?.ok
+          ? ` This would send ${quote.inDisplay ?? quote.inAmount} and receive ${quote.outDisplay ?? quote.outAmount}.`
+          : ""}
       </p>
       {quote && !quote.ok && <p className="warn">{quote.error}</p>}
       {quote?.ok && (
@@ -174,25 +216,29 @@ export default function HedgePanel({ asset, parity }: { asset: Asset; parity: Pa
             <dd className="num">{quote.outDisplay ?? quote.outAmount}</dd>
           </div>
           <div>
-            <dt>Router</dt>
-            <dd>{quote.router ?? "—"}</dd>
-          </div>
-          <div>
             <dt>Price impact</dt>
-            <dd className="num">{quote.priceImpactPct ?? "—"}</dd>
-          </div>
-          <div>
-            <dt>Route</dt>
-            <dd>{quote.route && quote.route.length > 0 ? quote.route.map((hop) => hop.label).join(" · ") : "—"}</dd>
+            <dd className="num">{impact == null ? "—" : pct(impact)}</dd>
           </div>
         </dl>
+      )}
+      {fill?.price != null && (
+        <p className="note">
+          This quote prices {asset} at {money(fill.price, 2)}
+          {index != null ? ` against the Derive index ${money(index, 2)}` : ""}.
+          {fill.adverseDollars != null && fill.adverseDollars > 0
+            ? ` It gives up ${money(fill.adverseDollars)} versus that index on ${coins(fill.coins)} ${asset}.`
+            : fill.priceDelta != null && fill.coins != null
+              ? ` It is ${money(Math.abs(fill.priceDelta) * fill.coins)} inside that index.`
+              : ""}
+          {fill.usesUpLock ? " That uses up the option lock." : ""}
+        </p>
       )}
       {quote?.ok && quote.errorMessage && <p className="warn">{quote.errorMessage}</p>}
       {note && <p className="warn">{note}</p>}
       {execution && !execution.ok && <p className="warn">{execution.error}</p>}
       {execution?.ok && (
-        <p className="fine">
-          Jupiter status {execution.status ?? "unknown"}
+        <p className="note">
+          {execution.status ?? "Submitted"}
           {execution.signature ? (
             <>
               {" "}

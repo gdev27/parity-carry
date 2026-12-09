@@ -39,3 +39,9 @@ export const COINGECKO_INDEX_IDS: Record<Asset, string[]> = {
   ETH: ["ETH", "ETHEREUM"],
   BTC: ["BTC", "BITCOIN"],
 };
+
+export const COINGECKO_COIN_IDS: Record<Asset, string> = {
+  SOL: "solana",
+  ETH: "ethereum",
+  BTC: "bitcoin",
+};

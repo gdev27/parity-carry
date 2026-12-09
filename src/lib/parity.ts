@@ -65,10 +65,17 @@ const SIDE_LABEL: Record<QuoteSide, string> = {
 
 export function usableQuote(price: unknown, size: unknown): number | null {
   const px = typeof price === "number" ? price : typeof price === "string" ? Number(price) : Number.NaN;
-  const sz = typeof size === "number" ? size : typeof size === "string" ? Number(size) : Number.NaN;
-  if (!Number.isFinite(px) || !Number.isFinite(sz)) return null;
-  if (px <= 0 || sz <= 0) return null;
+  const sz = usableSize(size);
+  if (!Number.isFinite(px) || sz == null) return null;
+  if (px <= 0) return null;
   return px;
+}
+
+/** Positive size only. A missing or zero size is not a quoted amount. */
+export function usableSize(size: unknown): number | null {
+  const sz = typeof size === "number" ? size : typeof size === "string" ? Number(size) : Number.NaN;
+  if (!Number.isFinite(sz) || sz <= 0) return null;
+  return sz;
 }
 
 export function legMid(bid: number | null, ask: number | null): number | null {

@@ -106,9 +106,13 @@ report(
 );
 
 if (process.env.COINGECKO_API_KEY) {
-  const cg = await get("https://pro-api.coingecko.com/api/v3/derivatives", {
+  const plan = (process.env.COINGECKO_API_PLAN || "demo").toLowerCase();
+  const cgBase =
+    plan === "pro" ? "https://pro-api.coingecko.com/api/v3" : "https://api.coingecko.com/api/v3";
+  const cgHeader = plan === "pro" ? "x-cg-pro-api-key" : "x-cg-demo-api-key";
+  const cg = await get(`${cgBase}/derivatives`, {
     accept: "application/json",
-    "x-cg-pro-api-key": process.env.COINGECKO_API_KEY,
+    [cgHeader]: process.env.COINGECKO_API_KEY,
   });
   const rows = Array.isArray(cg.json) ? cg.json : [];
   const solPerps = rows.filter(
