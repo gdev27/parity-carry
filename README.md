@@ -1,36 +1,48 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# ParityCarry
 
-## Getting Started
+**Long Tail · Trading & Financial Markets** — implied forward carry from Derive put-call parity vs Hyperliquid and Drift (Velocity) perpetual funding.
 
-First, run the development server:
+## Quick start
 
 ```bash
+cp .env.example .env.local
+# COINGECKO_API_KEY=…
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm test
+npm run probe
+npm run check-secrets
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## How CoinGecko API is used
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+| Endpoint | Why |
+| --- | --- |
+| `/simple/price` | Spot `S` for carry math |
+| `/derivatives` | Cross-venue perpetual board (OI, volume, raw funding as reported) |
+| `/onchain/wallets/{address}/balances` | Solana spot exposure |
+| `/onchain/networks/solana/tokens/{mint}/pools` | Pool `reserve_in_usd` depth context |
+| `/onchain/.../pools/{pool}/ohlcv/{tf}` | Separate OHLCV depth context |
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Funding on the CoinGecko board is shown **raw / as reported** and is not annualized by guesswork.
 
-## Learn More
+## How Solana is used
 
-To learn more about Next.js, take a look at the following resources:
+- Phantom / Solflare wallet connect
+- CoinGecko Solana wallet balances + pool liquidity
+- Jupiter Swap API v2 quote (and signable order when `taker` is set)
+- Drift funding via Velocity Data API (`data.velocity.exchange`) — Solana perp venue
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Demo script (< 3 min)
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+1. Select SOL → show spot vs Derive index gap warning if any.
+2. Read long-executable implied forward rate.
+3. Compare Hyperliquid + Drift/Velocity realized funding over matching `T`.
+4. Point at spread panel and CG derivatives board (raw funding).
+5. Connect wallet → Jupiter hedge quote for 0.1 SOL.
 
-## Deploy on Vercel
+## Data-source notes (live probe)
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Derive REST: `https://api.derive.xyz/v3`
+- Hyperliquid `fundingHistory.fundingRate` = hourly fraction
+- Drift host `data.api.drift.trade` may not resolve; use `https://data.velocity.exchange/market/{SYMBOL}/fundingRates` with `hourly = fundingRate / oraclePriceTwap`
