@@ -12,8 +12,6 @@ import {
   type SideQuotes,
 } from "@/lib/parity";
 
-export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
 
 const CG: Record<string, { id: string; hl: string; velocity: string }> = {
   SOL: { id: "solana", hl: "SOL", velocity: "SOL-PERP" },
@@ -134,10 +132,10 @@ export async function GET(req: NextRequest) {
     const hlRealized =
       hl && "realizedSum" in hl ? (hl.realizedSum / Math.max(T, 1e-9)) : null;
     // compare annualized log rate vs annualized realized funding over window
+    const hlAnn =
+      hl && "realizedSum" in hl ? annualizeFromSum(hl.realizedSum as number, T) : null;
     const spreadVsHl =
-      longRates?.log != null && hl && "realizedSum" in hl
-        ? longRates.log - annualizeFromSum(hl.realizedSum, T)
-        : null;
+      longRates?.log != null && hlAnn != null ? longRates.log - hlAnn : null;
 
     return NextResponse.json({
       currency,
@@ -184,3 +182,4 @@ function annualizeFromSum(realizedSumOverWindow: number, Tyears: number) {
   // annualize: sum / T
   return realizedSumOverWindow / Tyears;
 }
+

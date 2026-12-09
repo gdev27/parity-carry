@@ -2,8 +2,6 @@ import { NextRequest, NextResponse } from "next/server";
 import { poolOhlcv, tokenPools, walletBalances } from "@/lib/coingecko";
 import { jupiterOrder, MINTS } from "@/lib/jupiter";
 
-export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
   const address = req.nextUrl.searchParams.get("address");
@@ -60,3 +58,4 @@ export async function GET(req: NextRequest) {
     );
   }
 }
+
