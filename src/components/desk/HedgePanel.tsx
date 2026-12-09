@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useWallet } from "@solana/wallet-adapter-react";
 import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import { VersionedTransaction } from "@solana/web3.js";
@@ -26,25 +26,19 @@ export default function HedgePanel({ asset, parity }: { asset: Asset; parity: Pa
   const spot = SOLANA_ASSETS[asset];
   const forward = parity?.ok ? (parity.sides.mid.crossForward ?? parity.sides.mid.formulaForward) : null;
   const suggestion = parity?.ok ? suggestSpotHedge(forward, parity.index) : null;
-  const [side, setSide] = useState<"buy" | "sell">("buy");
+  const [side, setSide] = useState<"buy" | "sell">(suggestion ?? "buy");
   const [touched, setTouched] = useState(false);
+  const [seenSuggestion, setSeenSuggestion] = useState(suggestion);
   const [amount, setAmount] = useState("25");
   const [quote, setQuote] = useState<JupiterOrderPayload | null>(null);
   const [execution, setExecution] = useState<JupiterExecutePayload | null>(null);
   const [busy, setBusy] = useState<"quote" | "sign" | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
-  useEffect(() => {
-    setTouched(false);
-    setQuote(null);
-    setExecution(null);
-    setNote(null);
-  }, [asset]);
-
-  useEffect(() => {
-    if (touched || !suggestion || !parity?.ok || parity.asset !== asset) return;
+  if (!touched && suggestion && suggestion !== seenSuggestion) {
+    setSeenSuggestion(suggestion);
     setSide(suggestion);
-  }, [asset, parity, suggestion, touched]);
+  }
 
   async function quoteOrder(taker: string | null) {
     const params = new URLSearchParams({ asset, side, amount });
@@ -129,6 +123,7 @@ export default function HedgePanel({ asset, parity }: { asset: Asset; parity: Pa
             onClick={() => {
               setTouched(true);
               setSide("buy");
+              setQuote(null);
             }}
           >
             Buy spot
@@ -139,6 +134,7 @@ export default function HedgePanel({ asset, parity }: { asset: Asset; parity: Pa
             onClick={() => {
               setTouched(true);
               setSide("sell");
+              setQuote(null);
             }}
           >
             Sell spot

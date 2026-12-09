@@ -117,7 +117,7 @@ function DeskInner() {
           parity={parity && parity.asset === asset ? parity : null}
           funding={funding && funding.asset === asset ? funding : null}
         />
-        <HedgePanel asset={asset} parity={parity && parity.asset === asset ? parity : null} />
+        <HedgePanel key={asset} asset={asset} parity={parity && parity.asset === asset ? parity : null} />
       </main>
       <footer className="desk-foot">
         <strong>Data provided by CoinGecko</strong>
