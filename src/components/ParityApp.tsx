@@ -4,26 +4,41 @@ import { useWallet } from "@solana/wallet-adapter-react";
 import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import { useCallback, useEffect, useState } from "react";
 
+type ForwardSide = {
+  side: string;
+  syntheticLabel: string;
+  crossForward: number | null;
+  formulaForward: number | null;
+  crossRates: { continuous: number | null; simple: number | null };
+  formulaRates: { continuous: number | null; simple: number | null };
+  nearestStrike: number | null;
+  nearestSynthetic: number | null;
+};
+
 type ParityPayload = {
-  currency: string;
-  spot: number;
-  deriveIndex: number | null;
-  indexGapBps: number | null;
-  indexGapWarning?: boolean;
-  expiryUnix: number;
-  T: number;
-  rates: Record<
-    string,
-    { F: number; log: number | null; simple: number | null } | null
-  >;
-  funding: {
-    hyperliquid: Record<string, unknown>;
-    driftVelocity: Record<string, unknown>;
-  };
-  spread: { impliedMinusHlAnnualized: number | null; note: string };
-  derivativesBoard: Array<Record<string, unknown>>;
-  oiPercentileNote: string;
+  ok: boolean;
   error?: string;
+  asset: string;
+  index: number | null;
+  indexLabel: string;
+  selectedExpiry: string | null;
+  yearFraction: number | null;
+  yearFractionReason: string | null;
+  sides: { long: ForwardSide; short: ForwardSide; mid: ForwardSide };
+  chain: Array<Record<string, unknown>>;
+  expiries: Array<{ date: string; expiryMs: number; instrumentCount: number }>;
+};
+
+type FundingPayload = {
+  ok?: boolean;
+  error?: string;
+  hyperliquid?: Record<string, unknown>;
+  velocity?: Record<string, unknown>;
+  coingecko?: {
+    rows?: Array<Record<string, unknown>>;
+    note?: string;
+    formula?: string;
+  };
 };
 
 function pct(x: number | null | undefined) {
@@ -35,6 +50,7 @@ export function ParityApp() {
   const { publicKey } = useWallet();
   const [currency, setCurrency] = useState("SOL");
   const [data, setData] = useState<ParityPayload | null>(null);
+  const [funding, setFunding] = useState<FundingPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [hedge, setHedge] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(false);
@@ -43,12 +59,18 @@ export function ParityApp() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/parity?currency=${currency}`);
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error ?? "unavailable");
-      setData(json);
+      const [parityRes, fundingRes] = await Promise.all([
+        fetch(`/api/parity?asset=${currency}`),
+        fetch(`/api/funding?asset=${currency}`),
+      ]);
+      const parityJson = (await parityRes.json()) as ParityPayload;
+      const fundingJson = (await fundingRes.json()) as FundingPayload;
+      if (!parityJson.ok) throw new Error(parityJson.error ?? "parity unavailable");
+      setData(parityJson);
+      setFunding(fundingJson);
     } catch (e) {
       setData(null);
+      setFunding(null);
       setError(e instanceof Error ? e.message : "unavailable");
     } finally {
       setLoading(false);
@@ -69,22 +91,9 @@ export function ParityApp() {
     setHedge(await res.json());
   };
 
-  const hl = data?.funding?.hyperliquid as {
-    sampleSize?: number;
-    realizedSum?: number;
-    latestAnnualized?: number;
-    hourlyStdev?: number;
-    note?: string;
-    error?: string;
-  } | undefined;
-  const vel = data?.funding?.driftVelocity as {
-    sampleSize?: number;
-    realizedSum?: number;
-    latestAnnualized?: number;
-    hourlyStdev?: number;
-    note?: string;
-    error?: string;
-  } | undefined;
+  const hl = funding?.hyperliquid;
+  const vel = funding?.velocity;
+  const board = funding?.coingecko?.rows ?? [];
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-8">
@@ -129,50 +138,47 @@ export function ParityApp() {
       {data && (
         <>
           <section className="grid gap-4 md:grid-cols-3">
-            <Card title="CoinGecko spot" value={`$${data.spot.toFixed(2)}`} />
+            <Card title="Asset" value={data.asset} />
             <Card
               title="Derive index"
-              value={data.deriveIndex != null ? `$${data.deriveIndex.toFixed(2)}` : "unavailable"}
+              value={data.index != null ? `$${data.index.toFixed(2)}` : data.indexLabel}
             />
             <Card
-              title="Spot vs index"
-              value={
-                data.indexGapBps != null ? `${data.indexGapBps.toFixed(1)} bps` : "unavailable"
-              }
-              warn={data.indexGapWarning}
+              title="Expiry / T"
+              value={`${data.selectedExpiry ?? "—"} · T=${data.yearFraction?.toFixed(4) ?? "n/a"}`}
             />
           </section>
 
-          {data.indexGapWarning && (
-            <p className="text-sm text-amber-300">
-              Spot-source gap &gt; 50 bps — part of the basis is CoinGecko vs Derive
-              index, not pure carry.
-            </p>
+          {data.yearFractionReason && (
+            <p className="text-sm text-amber-300">{data.yearFractionReason}</p>
           )}
 
           <section className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
-            <h2 className="text-sm font-medium text-zinc-300">
-              Implied forward rates (T={data.T.toFixed(4)}y)
-            </h2>
+            <h2 className="text-sm font-medium text-zinc-300">Implied forward rates</h2>
             <div className="mt-4 overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="text-xs uppercase text-zinc-500">
                   <tr>
                     <th className="py-2">Mode</th>
-                    <th>F</th>
+                    <th>Cross F</th>
+                    <th>Formula F</th>
                     <th>Log r</th>
                     <th>Simple r</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(["longExecutable", "shortExecutable", "mid"] as const).map((m) => {
-                    const r = data.rates[m];
+                  {(["long", "short", "mid"] as const).map((m) => {
+                    const side = data.sides[m];
                     return (
                       <tr key={m} className="border-t border-zinc-800">
-                        <td className="py-2 text-zinc-300">{m}</td>
-                        <td>{r?.F != null ? r.F.toFixed(4) : "—"}</td>
-                        <td>{pct(r?.log ?? null)}</td>
-                        <td>{pct(r?.simple ?? null)}</td>
+                        <td className="py-2 text-zinc-300">
+                          {m}
+                          <div className="text-[11px] text-zinc-500">{side.syntheticLabel}</div>
+                        </td>
+                        <td>{side.crossForward?.toFixed(4) ?? "—"}</td>
+                        <td>{side.formulaForward?.toFixed(4) ?? "—"}</td>
+                        <td>{pct(side.crossRates.continuous)}</td>
+                        <td>{pct(side.crossRates.simple)}</td>
                       </tr>
                     );
                   })}
@@ -188,17 +194,45 @@ export function ParityApp() {
 
           <section className="rounded-2xl border border-cyan-500/20 bg-cyan-500/5 p-5">
             <h2 className="text-sm font-medium text-cyan-200">Spread panel</h2>
-            <p className="mt-2 text-2xl font-semibold text-white">
-              {pct(data.spread.impliedMinusHlAnnualized)}
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <div>
+                <p className="text-xs text-zinc-500">Mid carry − HL annualized</p>
+                <p className="mt-1 text-2xl font-semibold text-white">
+                  {pct(
+                    data.sides.mid.crossRates.continuous != null &&
+                      typeof hl?.annualized === "number"
+                      ? data.sides.mid.crossRates.continuous - Number(hl.annualized)
+                      : null,
+                  )}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-zinc-500">Mid carry − Velocity annualized</p>
+                <p className="mt-1 text-2xl font-semibold text-white">
+                  {pct(
+                    data.sides.mid.crossRates.continuous != null &&
+                      typeof vel?.annualized === "number"
+                      ? data.sides.mid.crossRates.continuous - Number(vel.annualized)
+                      : null,
+                  )}
+                </p>
+              </div>
+            </div>
+            <p className="mt-2 text-xs text-zinc-400">
+              Positive means the options-implied carry is rich versus that venue&apos;s latest
+              annualized funding run-rate. This is not a forecast that the next T of funding
+              equals the last print.
             </p>
-            <p className="mt-2 text-xs text-zinc-400">{data.spread.note}</p>
           </section>
 
           <section className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-5">
             <h2 className="text-sm font-medium text-zinc-300">
               CoinGecko derivatives board (raw funding as reported)
             </h2>
-            <p className="mt-1 text-xs text-zinc-500">{data.oiPercentileNote}</p>
+            <p className="mt-1 text-xs text-zinc-500">
+              {String(funding?.coingecko?.formula ?? "")} OI percentile is cross-sectional across
+              the live perpetual tickers returned for this coin.
+            </p>
             <div className="mt-3 max-h-64 overflow-auto">
               <table className="w-full text-left text-xs">
                 <thead className="sticky top-0 bg-zinc-900 text-zinc-500">
@@ -208,20 +242,34 @@ export function ParityApp() {
                     <th>OI %ile</th>
                     <th>Funding raw</th>
                     <th>Vol 24h</th>
+                    <th>Spread</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {data.derivativesBoard.map((row) => (
-                    <tr key={String(row.symbol)} className="border-t border-zinc-800">
-                      <td className="py-1">{String(row.market)}</td>
-                      <td>{Number(row.open_interest).toLocaleString()}</td>
+                  {board.map((row) => (
+                    <tr key={String(row.symbol ?? row.market)} className="border-t border-zinc-800">
+                      <td className="py-1">{String(row.market ?? "—")}</td>
+                      <td>
+                        {row.openInterest != null
+                          ? Number(row.openInterest).toLocaleString()
+                          : "unavailable"}
+                      </td>
                       <td>
                         {row.oiPercentileCrossSection != null
-                          ? Number(row.oiPercentileCrossSection).toFixed(0)
+                          ? `${(Number(row.oiPercentileCrossSection) * 100).toFixed(0)}%`
                           : "—"}
                       </td>
-                      <td>{String(row.funding_rate_raw)}</td>
-                      <td>{Number(row.volume_24h).toLocaleString()}</td>
+                      <td>
+                        {row.fundingRateAsReported != null
+                          ? String(row.fundingRateAsReported)
+                          : "unavailable"}
+                      </td>
+                      <td>
+                        {row.volume24h != null
+                          ? Number(row.volume24h).toLocaleString()
+                          : "unavailable"}
+                      </td>
+                      <td>{row.spread != null ? String(row.spread) : "—"}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -245,37 +293,22 @@ export function ParityApp() {
                 {JSON.stringify(hedge, null, 2)}
               </pre>
             )}
-            <p className="mt-2 text-xs text-zinc-500">
-              Connect wallet to attach taker for a signable Jupiter transaction. Quote
-              works without a wallet.
-            </p>
           </section>
         </>
       )}
 
       <footer className="border-t border-zinc-800 pt-4 text-center text-xs text-zinc-500">
-        Data provided by CoinGecko · Derive options · Hyperliquid · Drift via Velocity ·
-        Jupiter
+        Data provided by CoinGecko · Derive options · Hyperliquid · Drift via Velocity · Jupiter
       </footer>
     </main>
   );
 }
 
-function Card({
-  title,
-  value,
-  warn,
-}: {
-  title: string;
-  value: string;
-  warn?: boolean;
-}) {
+function Card({ title, value }: { title: string; value: string }) {
   return (
     <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
       <p className="text-[11px] uppercase tracking-wide text-zinc-500">{title}</p>
-      <p className={`mt-2 text-xl font-semibold ${warn ? "text-amber-300" : "text-white"}`}>
-        {value}
-      </p>
+      <p className="mt-2 text-xl font-semibold text-white">{value}</p>
     </div>
   );
 }
@@ -285,21 +318,23 @@ function FundingCard({
   series,
 }: {
   title: string;
-  series?: {
-    sampleSize?: number;
-    realizedSum?: number;
-    latestAnnualized?: number;
-    hourlyStdev?: number;
-    note?: string;
-    error?: string;
-  };
+  series?: Record<string, unknown>;
 }) {
-  if (!series) return null;
-  if (series.error) {
+  if (!series) {
     return (
       <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
         <h3 className="text-sm text-zinc-300">{title}</h3>
-        <p className="mt-2 text-sm text-amber-400">unavailable: {series.error}</p>
+        <p className="mt-2 text-sm text-zinc-500">unavailable</p>
+      </div>
+    );
+  }
+  if (series.error || series.ok === false) {
+    return (
+      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/70 p-4">
+        <h3 className="text-sm text-zinc-300">{title}</h3>
+        <p className="mt-2 text-sm text-amber-400">
+          unavailable: {String(series.error ?? "error")}
+        </p>
       </div>
     );
   }
@@ -309,24 +344,22 @@ function FundingCard({
       <dl className="mt-3 space-y-1 text-sm text-zinc-400">
         <div className="flex justify-between">
           <dt>Samples</dt>
-          <dd className="text-zinc-200">{series.sampleSize ?? "—"}</dd>
+          <dd className="text-zinc-200">{String(series.samples ?? "—")}</dd>
         </div>
         <div className="flex justify-between">
-          <dt>Realized sum (window)</dt>
-          <dd className="text-zinc-200">{pct(series.realizedSum ?? null)}</dd>
-        </div>
-        <div className="flex justify-between">
-          <dt>Latest ann. run-rate</dt>
-          <dd className="text-zinc-200">{pct(series.latestAnnualized ?? null)}</dd>
-        </div>
-        <div className="flex justify-between">
-          <dt>Hourly σ</dt>
+          <dt>Hourly</dt>
           <dd className="text-zinc-200">
-            {series.hourlyStdev != null ? series.hourlyStdev.toExponential(2) : "—"}
+            {series.fundingRateHourly != null || series.hourlyFraction != null
+              ? Number(series.fundingRateHourly ?? series.hourlyFraction).toExponential(3)
+              : "—"}
           </dd>
         </div>
+        <div className="flex justify-between">
+          <dt>Annualized</dt>
+          <dd className="text-zinc-200">{pct(series.annualized as number | null)}</dd>
+        </div>
       </dl>
-      <p className="mt-3 text-[11px] text-zinc-500">{series.note}</p>
+      <p className="mt-3 text-[11px] text-zinc-500">{String(series.formula ?? series.source ?? "")}</p>
     </div>
   );
 }

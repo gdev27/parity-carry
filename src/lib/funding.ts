@@ -1,4 +1,4 @@
-import { annualizeHourly, stdev, sumHourly } from "./parity";
+import { annualizeHourlyFraction } from "./parity";
 
 export type FundingSeries = {
   venue: string;
@@ -10,6 +10,21 @@ export type FundingSeries = {
   hourlyStdev: number | null;
   note: string;
 };
+
+export function sumHourly(values: number[]): number {
+  return values.reduce((acc, value) => acc + value, 0);
+}
+
+export function stdev(values: number[]): number | null {
+  if (values.length < 2) return null;
+  const mean = sumHourly(values) / values.length;
+  const variance = values.reduce((acc, value) => acc + (value - mean) ** 2, 0) / (values.length - 1);
+  return Math.sqrt(variance);
+}
+
+export function annualizeHourly(hourly: number): number | null {
+  return annualizeHourlyFraction(hourly);
+}
 
 export async function hyperliquidFunding(coin: string, startMs: number): Promise<FundingSeries> {
   const res = await fetch("https://api.hyperliquid.xyz/info", {
@@ -54,7 +69,6 @@ export async function velocityFunding(symbol: string, lookbackHours: number): Pr
     if (!(px > 0) || !Number.isFinite(fr)) continue;
     hourly.push(fr / px);
   }
-  // records often newest-first; keep chronological for sum
   hourly.reverse();
   const latest = hourly.length ? hourly[hourly.length - 1] : null;
   return {

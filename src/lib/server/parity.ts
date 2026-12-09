@@ -1,0 +1,255 @@
+import type { Asset } from "../assets";
+import type { ChainRow, ExpiryChoice, ParityPayload } from "../types";
+import { asNumber } from "../parse";
+import {
+  buildSide,
+  indexFromPrints,
+  selectExpiry,
+  synthetic,
+  usableQuote,
+  yearFractionAct36525,
+  type StrikeQuote,
+} from "../parity";
+
+const INSTRUMENTS_URL = "https://api.derive.xyz/v3/public/get_all_instruments";
+const TICKERS_URL = "https://api.derive.xyz/v3/public/get_tickers";
+
+interface RawInstrument {
+  instrument_name?: unknown;
+  is_active?: unknown;
+  option_details?: { expiry?: unknown } | null;
+}
+
+interface RawTicker {
+  a?: unknown;
+  A?: unknown;
+  b?: unknown;
+  B?: unknown;
+  I?: unknown;
+  M?: unknown;
+  option_pricing?: { i?: unknown; f?: unknown } | null;
+}
+
+async function deriveCall(url: string, params: Record<string, unknown>): Promise<unknown> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify(params),
+    cache: "no-store",
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) throw new Error(`Derive HTTP ${response.status} from ${url}`);
+  const payload: unknown = await response.json();
+  if (payload && typeof payload === "object" && "error" in payload && payload.error) {
+    const message =
+      typeof payload.error === "object" && payload.error && "message" in payload.error
+        ? String(payload.error.message)
+        : "Derive request failed";
+    throw new Error(message);
+  }
+  return payload;
+}
+
+async function fetchInstruments(asset: Asset): Promise<RawInstrument[]> {
+  const all: RawInstrument[] = [];
+  let page = 1;
+  let numPages = 1;
+  do {
+    const payload = await deriveCall(INSTRUMENTS_URL, {
+      instrument_type: "option",
+      currency: asset,
+      expired: false,
+      page,
+      page_size: 1000,
+    });
+    const result =
+      payload && typeof payload === "object" && "result" in payload ? payload.result : null;
+    const instruments =
+      result && typeof result === "object" && "instruments" in result && Array.isArray(result.instruments)
+        ? (result.instruments as RawInstrument[])
+        : null;
+    if (!instruments) throw new Error("Derive instruments payload missing result.instruments");
+    all.push(...instruments);
+    const pagination =
+      result && typeof result === "object" && "pagination" in result && result.pagination && typeof result.pagination === "object"
+        ? result.pagination
+        : null;
+    numPages =
+      pagination && "num_pages" in pagination && typeof pagination.num_pages === "number" ? pagination.num_pages : 1;
+    page += 1;
+    if (page > 50) throw new Error("Derive instrument pagination exceeded 50 pages");
+  } while (page <= numPages);
+  return all;
+}
+
+function expiryChoices(instruments: RawInstrument[]): ExpiryChoice[] {
+  const byDate = new Map<string, ExpiryChoice>();
+  for (const instrument of instruments) {
+    if (instrument.is_active !== true || typeof instrument.instrument_name !== "string") continue;
+    const date = instrument.instrument_name.split("-")[1] ?? "";
+    if (!/^\d{8}$/.test(date)) continue;
+    const expiryRaw = asNumber(instrument.option_details?.expiry);
+    if (expiryRaw == null) continue;
+    const expiryMs = expiryRaw > 1e12 ? expiryRaw : expiryRaw * 1000;
+    const existing = byDate.get(date);
+    if (!existing) {
+      byDate.set(date, { date, expiryMs, instrumentCount: 1 });
+      continue;
+    }
+    if (existing.expiryMs !== expiryMs) {
+      throw new Error(`Derive listed two expiry timestamps for ${date}`);
+    }
+    existing.instrumentCount += 1;
+  }
+  return [...byDate.values()].sort((a, b) => a.expiryMs - b.expiryMs);
+}
+
+function emptySides(spot: number | null, yearFraction: number | null) {
+  return {
+    long: buildSide([], "long", spot, yearFraction),
+    short: buildSide([], "short", spot, yearFraction),
+    mid: buildSide([], "mid", spot, yearFraction),
+  };
+}
+
+function failed(asset: Asset, error: string, expiries: ExpiryChoice[] = []): ParityPayload {
+  const now = Date.now();
+  return {
+    ok: false,
+    error,
+    asset,
+    fetchedAt: new Date(now).toISOString(),
+    asOfMs: now,
+    index: null,
+    indexDistinct: 0,
+    indexLabel: "Derive index I missing",
+    selectedExpiry: null,
+    expiryMs: null,
+    yearFraction: null,
+    yearFractionReason: null,
+    expiries,
+    chain: [],
+    sides: emptySides(null, null),
+    sources: { instruments: `POST ${INSTRUMENTS_URL}`, tickers: `POST ${TICKERS_URL}` },
+  };
+}
+
+export async function loadParity(asset: Asset, requestedExpiry: string | null): Promise<ParityPayload> {
+  const now = Date.now();
+  try {
+    if (requestedExpiry && !/^\d{8}$/.test(requestedExpiry)) {
+      return failed(asset, "expiry must be YYYYMMDD");
+    }
+    const instruments = await fetchInstruments(asset);
+    const expiries = expiryChoices(instruments);
+    const selected = selectExpiry(expiries, now, requestedExpiry);
+    if (!selected) {
+      const reason = requestedExpiry
+        ? `Derive has no live ${asset} expiry ${requestedExpiry}`
+        : `Derive returned no future ${asset} option expiry`;
+      return failed(asset, reason, expiries);
+    }
+
+    const payload = await deriveCall(TICKERS_URL, {
+      instrument_type: "option",
+      currency: asset,
+      expiry_date: Number(selected.date),
+    });
+    const result = payload && typeof payload === "object" && "result" in payload ? payload.result : null;
+    const tickers =
+      result && typeof result === "object" && "tickers" in result && result.tickers && typeof result.tickers === "object"
+        ? (result.tickers as Record<string, RawTicker>)
+        : null;
+    if (!tickers) return failed(asset, "Derive tickers payload missing result.tickers", expiries);
+
+    const grouped = new Map<number, ChainRow>();
+    const indexPrints: number[] = [];
+    for (const [name, ticker] of Object.entries(tickers)) {
+      const match = name.match(/^(SOL|ETH|BTC)-(\d{8})-(\d+(?:\.\d+)?)-([CP])$/);
+      if (!match || match[1] !== asset || match[2] !== selected.date) continue;
+      const strike = Number(match[3]);
+      const row = grouped.get(strike) ?? {
+        strike,
+        callBid: null,
+        callAsk: null,
+        putBid: null,
+        putAsk: null,
+        longSynthetic: null,
+        shortSynthetic: null,
+        midSynthetic: null,
+        callMark: null,
+        putMark: null,
+        callIv: null,
+        venueForward: null,
+      };
+      const bid = usableQuote(ticker.b, ticker.B);
+      const ask = usableQuote(ticker.a, ticker.A);
+      const mark = asNumber(ticker.M);
+      const iv = asNumber(ticker.option_pricing?.i);
+      const venueForward = asNumber(ticker.option_pricing?.f);
+      const index = asNumber(ticker.I);
+      if (index != null) indexPrints.push(index);
+      if (match[4] === "C") {
+        row.callBid = bid;
+        row.callAsk = ask;
+        row.callMark = mark;
+        row.callIv = iv;
+        if (venueForward != null && venueForward > 0) row.venueForward = venueForward;
+      } else {
+        row.putBid = bid;
+        row.putAsk = ask;
+        row.putMark = mark;
+        if (row.venueForward == null && venueForward != null && venueForward > 0) row.venueForward = venueForward;
+      }
+      grouped.set(strike, row);
+    }
+
+    const chain = [...grouped.values()].sort((a, b) => a.strike - b.strike);
+    const quotes: StrikeQuote[] = chain.map((entry) => ({
+      strike: entry.strike,
+      call: { bid: entry.callBid, ask: entry.callAsk },
+      put: { bid: entry.putBid, ask: entry.putAsk },
+    }));
+    for (const entry of chain) {
+      const quote = quotes.find((item) => item.strike === entry.strike);
+      if (!quote) continue;
+      entry.longSynthetic = synthetic(quote, "long");
+      entry.shortSynthetic = synthetic(quote, "short");
+      entry.midSynthetic = synthetic(quote, "mid");
+    }
+
+    const { index, distinct } = indexFromPrints(indexPrints);
+    const time = yearFractionAct36525(selected.expiryMs, now);
+    const indexLabel =
+      index == null
+        ? "Derive index I missing"
+        : distinct <= 1
+          ? "Derive ticker I"
+          : `median of ${distinct} distinct Derive ticker I prints`;
+
+    return {
+      ok: true,
+      asset,
+      fetchedAt: new Date(now).toISOString(),
+      asOfMs: now,
+      index,
+      indexDistinct: distinct,
+      indexLabel,
+      selectedExpiry: selected.date,
+      expiryMs: selected.expiryMs,
+      yearFraction: time.yearFraction,
+      yearFractionReason: time.reason,
+      expiries,
+      chain,
+      sides: {
+        long: buildSide(quotes, "long", index, time.yearFraction),
+        short: buildSide(quotes, "short", index, time.yearFraction),
+        mid: buildSide(quotes, "mid", index, time.yearFraction),
+      },
+      sources: { instruments: `POST ${INSTRUMENTS_URL}`, tickers: `POST ${TICKERS_URL}` },
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Derive request failed";
+    return failed(asset, message);
+  }
+}

@@ -1,5 +1,16 @@
-import { ParityApp } from "@/components/ParityApp";
+"use client";
 
-export default function Home() {
-  return <ParityApp />;
+import dynamic from "next/dynamic";
+
+const Desk = dynamic(() => import("@/components/desk/Desk"), {
+  ssr: false,
+  loading: () => (
+    <div className="desk">
+      <p className="wait">Loading trading desk…</p>
+    </div>
+  ),
+});
+
+export default function HomePage() {
+  return <Desk />;
 }
