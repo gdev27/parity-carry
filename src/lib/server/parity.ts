@@ -288,7 +288,7 @@ export async function loadParity(asset: Asset, requestedExpiry: string | null): 
       return failed(asset, reason, expiries);
     }
 
-    const loadBook = async (expiry: ExpiryChoice) => {
+    const loadBook = async (expiry: { date: string; expiryMs: number }) => {
       const tickers = await fetchTickers(asset, expiry.date);
       const built = chainFromTickers(tickers, asset, expiry.date);
       const time = yearFractionAct36525(expiry.expiryMs, now);
