@@ -8,7 +8,9 @@ Nothing on this page is a cached or invented quote. If a venue is down or a key 
 
 ## Host
 
-`npm run dev` is the local desk. `npx vercel` publishes it. Live send stays off until someone arms it on the page and confirms SEND. Set `COINGECKO_API_KEY` on the host. `JUPITER_API_KEY` is optional.
+Live desk: https://parity-carry.vercel.app
+
+`npm run dev` is the local desk. Live send stays off until someone arms it on the page and confirms SEND. `COINGECKO_API_KEY` stays on the host. `JUPITER_API_KEY` is optional.
 
 ## How to read it
 
