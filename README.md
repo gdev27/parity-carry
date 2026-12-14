@@ -86,11 +86,12 @@ npm run dev
 4. Switch to ETH and read the wrapper line. The swap is Wormhole ETH, not the Derive index.
 5. Record this read if you want the sentence stored as a Solana memo. It does not trade.
 
+The recording is [docs/demo.mp4](docs/demo.mp4).
+
 The probe prints HTTP status and a one-line summary for Derive instruments, the nearest SOL ticker book, Hyperliquid, Velocity, and Jupiter. It calls CoinGecko derivatives only when `COINGECKO_API_KEY` is set, and it does not print the key. `npm test` runs the parity and read unit tests. `npm run check-secrets` checks that env files stay untracked and that `.gitignore` keeps `.env.example`.
 
 ## Screenshots
 
-Add 2–4 captures under `docs/` before submission:
 
 - `docs/01-parity-desk.png`
 - `docs/02-funding-board.png`
